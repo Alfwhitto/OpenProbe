@@ -4,12 +4,31 @@
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include <Windows.h>
+#include <map>
 
 #include <iostream>
 #include <string>
 
 int main() {
     if (!glfwInit()) return -1;
+
+    // get the system information
+    SYSTEM_INFO sysInfo;
+	GetNativeSystemInfo(&sysInfo);
+	DWORD logProc = sysInfo.dwNumberOfProcessors;
+    DWORD procArchDword = sysInfo.wProcessorArchitecture;
+    std::cout << "Logical processors: " << logProc << std::endl;
+    std::string archName = std::map<DWORD, std::string>{
+        { PROCESSOR_ARCHITECTURE_AMD64, "x64" },
+        { PROCESSOR_ARCHITECTURE_ARM64, "ARM64" },
+        { PROCESSOR_ARCHITECTURE_INTEL, "x86" }
+    } [procArchDword] ;
+
+    // Optional fallback if it wasn't one of the 3 above
+    if (archName.empty()) archName = "Unknown";
+
+    std::cout << "Architecture: " << archName << "\n";
 
     // OpenGL 4.6 Core
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -41,7 +60,7 @@ int main() {
     char buf[256] = "";
     std::string last_buf;
 
-	while (!glfwWindowShouldClose(window)) { // basically just int main but we dont do that cuz we use glfw and stuff
+	while (!glfwWindowShouldClose(window)) { // basically just int main but glfw and stuff
         glfwPollEvents();
 
         // Start Dear ImGui frame
@@ -55,19 +74,12 @@ int main() {
             1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
         ImGui::End();
 
-        // idk man im gonna try and make a window.
-        ImGui::Begin("Window");
-        ImGui::Text("Something is happening here");
-        if (ImGui::Button("Thing")) {
-            std::cout << "Button pressed!" << std::endl;
-        }
-		ImGui::InputText("string", buf, IM_ARRAYSIZE(buf));
-        if (buf != last_buf) {
-            system("cls");
-            std::cout << buf << std::endl;
-            last_buf = buf;
-        }
+        // system info
+		ImGui::Begin("System Info");
+		ImGui::Text("Logical Processors: %d", logProc);
+		ImGui::Text("Architecture: %s", archName.c_str());
         ImGui::End();
+
 
         // Render
         ImGui::Render();

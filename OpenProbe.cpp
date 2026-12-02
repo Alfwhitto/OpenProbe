@@ -6,6 +6,7 @@
 #include "imgui_impl_opengl3.h"
 
 #include <iostream>
+#include <string>
 
 int main() {
     if (!glfwInit()) return -1;
@@ -37,6 +38,9 @@ int main() {
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 460");
 
+    char buf[256] = "";
+    std::string last_buf;
+
 	while (!glfwWindowShouldClose(window)) { // basically just int main but we dont do that cuz we use glfw and stuff
         glfwPollEvents();
 
@@ -56,6 +60,12 @@ int main() {
         ImGui::Text("Something is happening here");
         if (ImGui::Button("Thing")) {
             std::cout << "Button pressed!" << std::endl;
+        }
+		ImGui::InputText("string", buf, IM_ARRAYSIZE(buf));
+        if (buf != last_buf) {
+            system("cls");
+            std::cout << buf << std::endl;
+            last_buf = buf;
         }
         ImGui::End();
 

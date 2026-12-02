@@ -3,5 +3,5 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="OpenProbe.vcxproj" />
+  <Project Path="OpenProbe.vcxproj" Id="f344b13d-52a2-49ff-ba40-de7d3059f832" />
 </Solution>

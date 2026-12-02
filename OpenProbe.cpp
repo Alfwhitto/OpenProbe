@@ -10,6 +10,38 @@
 #include <iostream>
 #include <string>
 
+// init
+
+const std::wstring g_winVersion = []() -> std::wstring {
+    // 1. Check build number via RtlGetVersion to distinguish Win 10 vs Win 11
+    std::wstring os = L"Windows";
+    typedef NTSTATUS(WINAPI* RtlGetVersionPtr)(PRTL_OSVERSIONINFOW);
+    if (HMODULE hMod = GetModuleHandleW(L"ntdll.dll")) {
+        if (auto RtlGetVersion = (RtlGetVersionPtr)GetProcAddress(hMod, "RtlGetVersion")) {
+            RTL_OSVERSIONINFOW rovi = { sizeof(rovi) };
+            if (RtlGetVersion(&rovi) == 0 && rovi.dwMajorVersion == 10) {
+                os = (rovi.dwBuildNumber >= 22000) ? L"Windows 11" : L"Windows 10";
+            }
+        }
+    }
+
+    // 2. Append DisplayVersion (e.g., "26H2") from the Registry
+    wchar_t ver[64] = { 0 };
+    DWORD size = sizeof(ver);
+    if (RegGetValueW(
+        HKEY_LOCAL_MACHINE,
+        L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+        L"DisplayVersion",
+        RRF_RT_REG_SZ,
+        nullptr,
+        ver,
+        &size) == ERROR_SUCCESS) {
+        return os + L" " + ver; // Returns L"Windows 11 26H2"
+    }
+
+    return os;
+}();
+
 int main() {
     if (!glfwInit()) return -1;
 
@@ -29,6 +61,14 @@ int main() {
     if (archName.empty()) archName = "Unknown";
 
     std::cout << "Architecture: " << archName << "\n";
+
+    RTL_OSVERSIONINFOW osInfo = { sizeof(osInfo) };
+    typedef NTSTATUS(WINAPI* RtlGetVersionPtr)(PRTL_OSVERSIONINFOW);
+    if (HMODULE hMod = GetModuleHandleW(L"ntdll.dll")) {
+        if (auto RtlGetVersion = (RtlGetVersionPtr)GetProcAddress(hMod, "RtlGetVersion")) {
+            RtlGetVersion(&osInfo);
+        }
+    }
 
     // OpenGL 4.6 Core
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -75,9 +115,21 @@ int main() {
         ImGui::End();
 
         // system info
-		ImGui::Begin("System Info");
-		ImGui::Text("Logical Processors: %d", logProc);
-		ImGui::Text("Architecture: %s", archName.c_str());
+        ImGui::Begin("System Info)");
+        if (ImGui::BeginTabBar("Tab Bar")) {
+            if (ImGui::BeginTabItem("CPU")) {
+                ImGui::Text("Logical Processors: %d", logProc);
+                ImGui::Text("Architecture: %s", archName.c_str());
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("OS")) {
+                ImGui::Text("OS: %ls", g_winVersion.c_str());
+                ImGui::Text("Major: %d", osInfo.dwMajorVersion);
+                ImGui::Text("Minor: %d", osInfo.dwMinorVersion);
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
         ImGui::End();
 
 

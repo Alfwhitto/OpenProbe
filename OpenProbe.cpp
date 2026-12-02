@@ -51,7 +51,7 @@ int main() {
             1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
         ImGui::End();
 
-        // idk man im gonna try and make a window
+        // idk man im gonna try and make a window.
         ImGui::Begin("Window");
         ImGui::Text("Something is happening here");
         if (ImGui::Button("Thing")) {

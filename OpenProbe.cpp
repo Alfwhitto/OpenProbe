@@ -1,3 +1,4 @@
+#include <Windows.h>
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <dxgi1_6.h>
@@ -5,10 +6,11 @@
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
-#include <Windows.h>
 #include <map>
 #include <iostream>
 #include "GpuInfo.h"
+#include <fileapi.h>
+#include <optional>
 
 // init
 
@@ -43,6 +45,19 @@ const std::wstring g_winVersion = []() -> std::wstring {
 }();
 
 int main() {
+    //test
+    ULARGE_INTEGER freeBytes{};
+    BOOL result = GetDiskFreeSpaceExA(nullptr, &freeBytes, nullptr, nullptr);
+
+    if (result != 0) {
+        double freeGB = static_cast<double>(freeBytes.QuadPart) / (1024.0 * 1024.0 * 1024.0);
+        std::cout << "Success (" << result << ") - Free bytes: " << freeBytes.QuadPart
+            << " (" << freeGB << " GiB)\n";
+    }
+    else {
+        std::cout << "Failed. GetLastError(): " << GetLastError() << '\n';
+    }
+
     if (!glfwInit()) return -1;
 
     // get the system information

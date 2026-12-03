@@ -1,14 +1,14 @@
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
-
+#include <dxgi1_6.h>
+#include <string>
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include <Windows.h>
 #include <map>
-
 #include <iostream>
-#include <string>
+#include "GpuInfo.h"
 
 // init
 
@@ -73,6 +73,9 @@ int main() {
     // ram info
     MEMORYSTATUSEX memInfo = { sizeof(memInfo) };
     GlobalMemoryStatusEx(&memInfo);
+
+    //gpu info
+    
 
     // OpenGL 4.6 Core
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -140,6 +143,18 @@ int main() {
                 ImGui::Text("Total: %.2f GB", totalGB);
                 ImGui::Text("Available: %.2f GB", availGB);
                 ImGui::Text("Load: %lu%%", memInfo.dwMemoryLoad);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("GPU")) {
+                if (const auto* gpu = GpuManager::Get().GetPrimaryGpu()) {
+                    ImGui::Text("GPU: %s", gpu->name.c_str());
+                    ImGui::Text("Total VRAM: %zu MB", gpu->dedicatedVramMB);
+
+                    auto appMem = GpuManager::Get().GetLiveMemoryUsage(0);
+                    UINT64 sysUsedMB = GpuManager::Get().GetSystemVramUsageMB(0);
+                    ImGui::Text("System VRAM Used: %llu / %zu MB", sysUsedMB, gpu->dedicatedVramMB);
+                    ImGui::Text("App VRAM used: %llu / %llu MB", appMem.currentUsageMB, appMem.budgetMB);
+                }
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();

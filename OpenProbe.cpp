@@ -70,6 +70,10 @@ int main() {
         }
     }
 
+    // ram info
+    MEMORYSTATUSEX memInfo = { sizeof(memInfo) };
+    GlobalMemoryStatusEx(&memInfo);
+
     // OpenGL 4.6 Core
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
 	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
@@ -126,6 +130,16 @@ int main() {
                 ImGui::Text("OS: %ls", g_winVersion.c_str());
                 ImGui::Text("Major: %d", osInfo.dwMajorVersion);
                 ImGui::Text("Minor: %d", osInfo.dwMinorVersion);
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem("RAM")) {
+                GlobalMemoryStatusEx(&memInfo); // keeps it live
+                double totalGB = memInfo.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
+                double availGB = memInfo.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+
+                ImGui::Text("Total: %.2f GB", totalGB);
+                ImGui::Text("Available: %.2f GB", availGB);
+                ImGui::Text("Load: %lu%%", memInfo.dwMemoryLoad);
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();

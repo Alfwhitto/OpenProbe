@@ -45,19 +45,6 @@ const std::wstring g_winVersion = []() -> std::wstring {
 }();
 
 int main() {
-    //test
-    ULARGE_INTEGER freeBytes{};
-    BOOL result = GetDiskFreeSpaceExA(nullptr, &freeBytes, nullptr, nullptr);
-
-    if (result != 0) {
-        double freeGB = static_cast<double>(freeBytes.QuadPart) / (1024.0 * 1024.0 * 1024.0);
-        std::cout << "Success (" << result << ") - Free bytes: " << freeBytes.QuadPart
-            << " (" << freeGB << " GiB)\n";
-    }
-    else {
-        std::cout << "Failed. GetLastError(): " << GetLastError() << '\n';
-    }
-
     if (!glfwInit()) return -1;
 
     // get the system information
@@ -137,7 +124,16 @@ int main() {
         ImGui::End();
 
         // system info
-        ImGui::Begin("System Info)");
+        ImGui::Begin("System Info", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+        if (ImGui::BeginMainMenuBar()) {
+            if (ImGui::BeginMenu("File")) {
+                if (ImGui::MenuItem("Exit")) {
+                    glfwSetWindowShouldClose(window, GLFW_TRUE);
+                }
+                ImGui::EndMenu();
+            }
+            ImGui::EndMainMenuBar();
+        }
         if (ImGui::BeginTabBar("Tab Bar")) {
             if (ImGui::BeginTabItem("CPU")) {
                 ImGui::Text("Logical Processors: %d", logProc);
@@ -172,10 +168,28 @@ int main() {
                 }
                 ImGui::EndTabItem();
             }
+            if (ImGui::BeginTabItem("Storage")) {
+                ULARGE_INTEGER freeBytes{};
+                BOOL result = GetDiskFreeSpaceExA(nullptr, &freeBytes, nullptr, nullptr);
+
+                if (result != 0) {
+                    double freeGB = static_cast<double>(freeBytes.QuadPart) / (1024.0 * 1024.0 * 1024.0);
+				    ImGui::Text("Free Disk Space: %.2f GiB", freeGB);
+                }
+                else {
+					ImGui::Text("Failed to retrieve disk space information.");
+                }
+                DWORD drives = GetLogicalDrives();
+                for (char letter = 'A'; letter <= 'Z'; letter++) {
+                    if (drives & (1 << (letter - 'A'))) {
+                        ImGui::Text("Drive: %c:", letter);
+                    }
+                }
+				ImGui::EndTabItem();
+			}
             ImGui::EndTabBar();
         }
         ImGui::End();
-
 
         // Render
         ImGui::Render();

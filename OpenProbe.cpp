@@ -2,12 +2,12 @@
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <dxgi1_6.h>
+#include <iostream>
 #include <string>
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include <map>
-#include <iostream>
 #include "GpuInfo.h"
 #include <fileapi.h>
 #include <optional>
@@ -76,8 +76,71 @@ int main() {
     MEMORYSTATUSEX memInfo = { sizeof(memInfo) };
     GlobalMemoryStatusEx(&memInfo);
 
-    //gpu info
-    
+    // storage info
+
+    auto getStorageInfo = []() -> std::optional<std::string> {
+        ULARGE_INTEGER freeBytes{};
+        BOOL result = GetDiskFreeSpaceExA(nullptr, &freeBytes, nullptr, nullptr);
+
+        if (result != 0) {
+            double freeGB = static_cast<double>(freeBytes.QuadPart) / (1024.0 * 1024.0 * 1024.0);
+            ImGui::Text("Free Disk Space: %.2f GiB", freeGB);
+        }
+        else {
+            ImGui::Text("Failed to retrieve disk space information.");
+        }
+        return std::nullopt;
+    };
+
+    // storage device type
+    auto getStorageDeviceType = []() {
+        UINT type = GetDriveTypeA(nullptr);
+        switch (type) {
+            case DRIVE_REMOVABLE:
+                ImGui::Text("Drive Type: Removable");
+                break;
+            case DRIVE_FIXED:
+                ImGui::Text("Drive Type: Fixed");
+                break;
+                case DRIVE_REMOTE:
+                ImGui::Text("Drive Type: Network");
+                break;
+            case DRIVE_CDROM:
+                ImGui::Text("Drive Type: CD-ROM");
+                break;
+            case DRIVE_RAMDISK:
+                ImGui::Text("Drive Type: RAM Disk");
+                break;
+            default:
+                ImGui::Text("Drive Type: Unknown");
+                break;
+        }
+    };
+
+    // volume info
+
+	auto getVolumeInfo = [](const std::string& path) -> std::optional<std::string> {
+		char volumeName[MAX_PATH + 1] = { 0 };
+		char fileSystemName[MAX_PATH + 1] = { 0 };
+		DWORD serialNumber = 0;
+		DWORD maxComponentLength = 0;
+		DWORD fileSystemFlags = 0;
+		if (GetVolumeInformationA(
+			path.c_str(),
+			volumeName,
+			sizeof(volumeName),
+			&serialNumber,
+			&maxComponentLength,
+			&fileSystemFlags,
+			fileSystemName,
+			sizeof(fileSystemName))) {
+			return std::string(volumeName);
+		}
+		return std::nullopt; // Return empty optional if failed
+		};
+
+
+    std::string currentDrive;
 
     // OpenGL 4.6 Core
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
@@ -110,6 +173,17 @@ int main() {
     std::string last_buf;
 
 	while (!glfwWindowShouldClose(window)) { // basically just int main but glfw and stuff
+        // get drive name
+
+        DWORD drives = GetLogicalDrives();
+
+        for (char letter = 'A'; letter <= 'Z'; letter++) {
+            if (drives & (1 << (letter - 'A'))) {
+                currentDrive = std::string(1, letter) + ":\\";
+                break;
+            }
+        }
+
         glfwPollEvents();
 
         // Start Dear ImGui frame
@@ -169,25 +243,12 @@ int main() {
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Storage")) {
-                ULARGE_INTEGER freeBytes{};
-                BOOL result = GetDiskFreeSpaceExA(nullptr, &freeBytes, nullptr, nullptr);
-
-                if (result != 0) {
-                    double freeGB = static_cast<double>(freeBytes.QuadPart) / (1024.0 * 1024.0 * 1024.0);
-				    ImGui::Text("Free Disk Space: %.2f GiB", freeGB);
-                }
-                else {
-					ImGui::Text("Failed to retrieve disk space information.");
-                }
-                DWORD drives = GetLogicalDrives();
-                for (char letter = 'A'; letter <= 'Z'; letter++) {
-                    if (drives & (1 << (letter - 'A'))) {
-                        ImGui::Text("Drive: %c:", letter);
-                    }
-                }
+                getStorageInfo();
+                ImGui::Text("Current Drive: %s", currentDrive.c_str());
+				getStorageDeviceType();
 				ImGui::EndTabItem();
 			}
-            ImGui::EndTabBar();
+			ImGui::EndTabBar();
         }
         ImGui::End();
 

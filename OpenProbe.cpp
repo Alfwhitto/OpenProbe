@@ -173,6 +173,7 @@ int main() {
     std::string last_buf;
 
 	while (!glfwWindowShouldClose(window)) { // basically just int main but glfw and stuff
+        
         // get drive name
 
         DWORD drives = GetLogicalDrives();

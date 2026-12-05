@@ -4,12 +4,15 @@
 #include <dxgi1_6.h>
 #include <iostream>
 #include <string>
+#include <vector>
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include <map>
 #include "GpuInfo.h"
 #include <fileapi.h>
+#include <winioctl.h>
+#include <ntddstor.h>
 #include <optional>
 
 // init
@@ -76,44 +79,122 @@ int main() {
     MEMORYSTATUSEX memInfo = { sizeof(memInfo) };
     GlobalMemoryStatusEx(&memInfo);
 
+    // get drive name
+
+    DWORD drives = GetLogicalDrives();
+
+    std::vector<std::string> detectedDrives;
+
+    for (char letter = 'A'; letter <= 'Z'; letter++) {
+        if (drives & (1u << (letter - 'A'))) {
+            detectedDrives.push_back(std::string(1, letter) + ":\\");
+        }
+    }
+
     // storage info
 
-    auto getStorageInfo = []() -> std::optional<std::string> {
+    auto getStorageInfo = [](const std::string& drive) -> std::optional<double> {
         ULARGE_INTEGER freeBytes{};
-        BOOL result = GetDiskFreeSpaceExA(nullptr, &freeBytes, nullptr, nullptr);
+        BOOL result = GetDiskFreeSpaceExA(drive.c_str(), &freeBytes, nullptr, nullptr);
 
         if (result != 0) {
-            double freeGB = static_cast<double>(freeBytes.QuadPart) / (1024.0 * 1024.0 * 1024.0);
-            ImGui::Text("Free Disk Space: %.2f GiB", freeGB);
-        }
-        else {
-            ImGui::Text("Failed to retrieve disk space information.");
+            double freeGB = static_cast<double>(freeBytes.QuadPart) 
+                / (1024.0 * 1024.0 * 1024.0);
+
+            return freeGB;
         }
         return std::nullopt;
     };
 
     // storage device type
-    auto getStorageDeviceType = []() {
+    auto getStorageDeviceType = [](const std::string& drive) -> std::string {
         UINT type = GetDriveTypeA(nullptr);
         switch (type) {
             case DRIVE_REMOVABLE:
-                ImGui::Text("Drive Type: Removable");
-                break;
+                return "Removable";
             case DRIVE_FIXED:
-                ImGui::Text("Drive Type: Fixed");
-                break;
-                case DRIVE_REMOTE:
-                ImGui::Text("Drive Type: Network");
-                break;
+                return "Fixed";
+            case DRIVE_REMOTE:
+                return "Network";
             case DRIVE_CDROM:
-                ImGui::Text("Drive Type: CD-ROM");
-                break;
+                return "CD-ROM";
             case DRIVE_RAMDISK:
-                ImGui::Text("Drive Type: RAM Disk");
-                break;
+                return "RAM Disk";
             default:
-                ImGui::Text("Drive Type: Unknown");
-                break;
+                return "Unknown";
+        }
+    };
+
+    auto getStorageBusType = [](const std::string& drive) -> std::string {
+
+        std::string devicePath = "\\\\.\\" + drive.substr(0, 2);
+
+        HANDLE hDevice = CreateFileA(
+            devicePath.c_str(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_EXISTING,
+            0,
+            nullptr
+        );
+
+        if (hDevice == INVALID_HANDLE_VALUE) {
+            return "Unavailable";
+        }
+
+        STORAGE_PROPERTY_QUERY query{};
+        query.PropertyId = StorageDeviceProperty;
+        query.QueryType = PropertyStandardQuery;
+
+        STORAGE_DESCRIPTOR_HEADER header{};
+        DWORD bytesReturned = 0;
+
+        if (!DeviceIoControl(
+            hDevice,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            &query,
+            sizeof(query),
+            &header,
+            sizeof(header),
+            &bytesReturned,
+            nullptr
+        )) {
+            CloseHandle(hDevice);
+            return "Unavailable";
+        }
+
+        std::vector<BYTE> buffer(header.Size);
+
+        auto descriptor = reinterpret_cast<STORAGE_DEVICE_DESCRIPTOR*>(buffer.data());
+
+        if (!DeviceIoControl(
+            hDevice,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            &query,
+            sizeof(query),
+            descriptor,
+            header.Size,
+            &bytesReturned,
+            nullptr
+        )) {
+            CloseHandle(hDevice);
+            return "Unavailable";
+        }
+
+        CloseHandle(hDevice);
+
+        switch (descriptor->BusType) {
+        case BusTypeUsb: return "USB";
+        case BusTypeSata: return "SATA";
+        case BusTypeNvme: return "NVME";
+        case BusTypeAta: return "ATA";
+        case BusTypeScsi: return "SCSI";
+        case BusTypeSd: return "SD";
+        case BusTypeMmc: return "MMC";
+        case BusTypeVirtual: return "Virtual";
+        case BusTypeFileBackedVirtual: return "File-backed Virtual";
+        default: return "Other / Unknown";
         }
     };
 
@@ -141,13 +222,15 @@ int main() {
 
 
     std::string currentDrive;
+    std::string currentDrive1;
+    std::string currentDrive2;
 
     // OpenGL 4.6 Core
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
 	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-	GLFWwindow* window = glfwCreateWindow(1280, 720, "OpenGL 4.6 + ImGui", nullptr, nullptr); // Create a windowed mode window and its OpenGL context
+	GLFWwindow* window = glfwCreateWindow(1280, 720, "OpenProbe DEVELOPMENT BUILD", nullptr, nullptr); // Create a windowed mode window and its OpenGL context
     if (!window) { // if the window wasnt made we destroy glfw and return -1
         glfwTerminate();
         return -1;
@@ -173,17 +256,6 @@ int main() {
     std::string last_buf;
 
 	while (!glfwWindowShouldClose(window)) { // basically just int main but glfw and stuff
-        
-        // get drive name
-
-        DWORD drives = GetLogicalDrives();
-
-        for (char letter = 'A'; letter <= 'Z'; letter++) {
-            if (drives & (1 << (letter - 'A'))) {
-                currentDrive = std::string(1, letter) + ":\\";
-                break;
-            }
-        }
 
         glfwPollEvents();
 
@@ -244,11 +316,39 @@ int main() {
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Storage")) {
-                getStorageInfo();
-                ImGui::Text("Current Drive: %s", currentDrive.c_str());
-				getStorageDeviceType();
-				ImGui::EndTabItem();
-			}
+                if (ImGui::BeginTable("Storage", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                    ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit)) {
+                    ImGui::TableSetupColumn("Drive");
+                    ImGui::TableSetupColumn("Info");
+                    ImGui::TableSetupColumn("Type");
+                    ImGui::TableSetupColumn("Bus");
+                    ImGui::TableHeadersRow();
+
+                    for (const auto& drive : detectedDrives) {
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%s", drive.c_str());
+
+                        ImGui::TableNextColumn();
+                        auto freeGB = getStorageInfo(drive);
+                        if (freeGB.has_value()) {
+                            ImGui::Text("Free Disk Space: %.2f GiB", freeGB.value());
+                        }
+                        else {
+                            ImGui::Text("Free Disk Space: Unavailable");
+                        }
+
+                        ImGui::TableNextColumn();
+                        std::string driveType = getStorageDeviceType(drive);
+                        ImGui::Text("%s", driveType.c_str());
+
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%s", getStorageBusType(drive).c_str());
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::EndTabItem();
+            }
 			ImGui::EndTabBar();
         }
         ImGui::End();

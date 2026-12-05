@@ -1,8 +1,14 @@
+#ifdef _MSC_VER
+#pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
+#endif
+
 #include <Windows.h>
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 #include <dxgi1_6.h>
 #include <iostream>
+#include <fstream>
+#include <cstring>
 #include <string>
 #include <vector>
 #include "imgui.h"
@@ -14,6 +20,39 @@
 #include <winioctl.h>
 #include <ntddstor.h>
 #include <optional>
+
+static std::ofstream g_dbg_out;
+static std::ofstream g_dbg_err;
+static std::ifstream g_dbg_in;
+
+static void attach_debug_console() {
+    if (!AllocConsole()) {
+        return;
+    }
+
+    g_dbg_out.open("CONOUT$");
+    g_dbg_err.open("CONOUT$");
+    g_dbg_in.open("CONIN$");
+
+    if (g_dbg_out.is_open()) {
+        std::cout.rdbuf(g_dbg_out.rdbuf());
+    }
+    if (g_dbg_err.is_open()) {
+    std::cout.rdbuf(g_dbg_err.rdbuf());
+    }
+    if (g_dbg_in.is_open()) {
+        std::cin.rdbuf(g_dbg_in.rdbuf());
+    }
+}
+
+static bool has_debug_flag(int argc, char** argv) {
+    for (int i = 1; i < argc; i++) {
+        if (std::strcmp(argv[i], "--debug") == 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // init
 
@@ -47,7 +86,12 @@ const std::wstring g_winVersion = []() -> std::wstring {
     return os;
 }();
 
-int main() {
+int main(int argc, char** argv) {
+    if (has_debug_flag(argc, argv)) {
+        attach_debug_console();
+        std::cout << "[debug] Console Attached\n";
+    }
+
     if (!glfwInit()) return -1;
 
     // get the system information

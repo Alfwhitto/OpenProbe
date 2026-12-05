@@ -23,6 +23,7 @@
 
 static std::ofstream g_dbg_out;
 static std::ofstream g_dbg_err;
+static std::ofstream g_dbg_log;
 static std::ifstream g_dbg_in;
 
 static void attach_debug_console() {
@@ -32,13 +33,17 @@ static void attach_debug_console() {
 
     g_dbg_out.open("CONOUT$");
     g_dbg_err.open("CONOUT$");
+    g_dbg_log.open("CONOUT$");
     g_dbg_in.open("CONIN$");
 
     if (g_dbg_out.is_open()) {
         std::cout.rdbuf(g_dbg_out.rdbuf());
     }
     if (g_dbg_err.is_open()) {
-    std::cout.rdbuf(g_dbg_err.rdbuf());
+        std::cout.rdbuf(g_dbg_err.rdbuf());
+    }
+    if (g_dbg_log.is_open()) {
+        std::clog.rdbuf(g_dbg_log.rdbuf());
     }
     if (g_dbg_in.is_open()) {
         std::cin.rdbuf(g_dbg_in.rdbuf());
@@ -91,7 +96,7 @@ int main(int argc, char** argv) {
         attach_debug_console();
         std::cout << "[debug] Console Attached\n";
     }
-
+    std::cout << "[LOG] int main started" << std::endl;
     if (!glfwInit()) return -1;
 
     // get the system information
@@ -99,7 +104,7 @@ int main(int argc, char** argv) {
 	GetNativeSystemInfo(&sysInfo);
 	DWORD logProc = sysInfo.dwNumberOfProcessors;
     DWORD procArchDword = sysInfo.wProcessorArchitecture;
-    std::cout << "Logical processors: " << logProc << std::endl;
+    std::clog << "[LOG] Logical processors: " << logProc << std::endl;
     std::string archName = std::map<DWORD, std::string>{
         { PROCESSOR_ARCHITECTURE_AMD64, "x64" },
         { PROCESSOR_ARCHITECTURE_ARM64, "ARM64" },
@@ -107,9 +112,12 @@ int main(int argc, char** argv) {
     } [procArchDword] ;
 
     // Optional fallback if it wasn't one of the 3 above
-    if (archName.empty()) archName = "Unknown";
+    if (archName.empty()) {
+        archName = "Unknown";
+        std::cerr << "[LOG] Architecture invalid" << std::endl;
+    }
 
-    std::cout << "Architecture: " << archName << "\n";
+    std::cout << "Architecture: " << archName << std::endl;
 
     RTL_OSVERSIONINFOW osInfo = { sizeof(osInfo) };
     typedef NTSTATUS(WINAPI* RtlGetVersionPtr)(PRTL_OSVERSIONINFOW);
@@ -122,147 +130,6 @@ int main(int argc, char** argv) {
     // ram info
     MEMORYSTATUSEX memInfo = { sizeof(memInfo) };
     GlobalMemoryStatusEx(&memInfo);
-
-    // get drive name
-
-    DWORD drives = GetLogicalDrives();
-
-    std::vector<std::string> detectedDrives;
-
-    for (char letter = 'A'; letter <= 'Z'; letter++) {
-        if (drives & (1u << (letter - 'A'))) {
-            detectedDrives.push_back(std::string(1, letter) + ":\\");
-        }
-    }
-
-    // storage info
-
-    auto getStorageInfo = [](const std::string& drive) -> std::optional<double> {
-        ULARGE_INTEGER freeBytes{};
-        BOOL result = GetDiskFreeSpaceExA(drive.c_str(), &freeBytes, nullptr, nullptr);
-
-        if (result != 0) {
-            double freeGB = static_cast<double>(freeBytes.QuadPart) 
-                / (1024.0 * 1024.0 * 1024.0);
-
-            return freeGB;
-        }
-        return std::nullopt;
-    };
-
-    // storage device type
-    auto getStorageDeviceType = [](const std::string& drive) -> std::string {
-        UINT type = GetDriveTypeA(nullptr);
-        switch (type) {
-            case DRIVE_REMOVABLE:
-                return "Removable";
-            case DRIVE_FIXED:
-                return "Fixed";
-            case DRIVE_REMOTE:
-                return "Network";
-            case DRIVE_CDROM:
-                return "CD-ROM";
-            case DRIVE_RAMDISK:
-                return "RAM Disk";
-            default:
-                return "Unknown";
-        }
-    };
-
-    auto getStorageBusType = [](const std::string& drive) -> std::string {
-
-        std::string devicePath = "\\\\.\\" + drive.substr(0, 2);
-
-        HANDLE hDevice = CreateFileA(
-            devicePath.c_str(),
-            0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            nullptr,
-            OPEN_EXISTING,
-            0,
-            nullptr
-        );
-
-        if (hDevice == INVALID_HANDLE_VALUE) {
-            return "Unavailable";
-        }
-
-        STORAGE_PROPERTY_QUERY query{};
-        query.PropertyId = StorageDeviceProperty;
-        query.QueryType = PropertyStandardQuery;
-
-        STORAGE_DESCRIPTOR_HEADER header{};
-        DWORD bytesReturned = 0;
-
-        if (!DeviceIoControl(
-            hDevice,
-            IOCTL_STORAGE_QUERY_PROPERTY,
-            &query,
-            sizeof(query),
-            &header,
-            sizeof(header),
-            &bytesReturned,
-            nullptr
-        )) {
-            CloseHandle(hDevice);
-            return "Unavailable";
-        }
-
-        std::vector<BYTE> buffer(header.Size);
-
-        auto descriptor = reinterpret_cast<STORAGE_DEVICE_DESCRIPTOR*>(buffer.data());
-
-        if (!DeviceIoControl(
-            hDevice,
-            IOCTL_STORAGE_QUERY_PROPERTY,
-            &query,
-            sizeof(query),
-            descriptor,
-            header.Size,
-            &bytesReturned,
-            nullptr
-        )) {
-            CloseHandle(hDevice);
-            return "Unavailable";
-        }
-
-        CloseHandle(hDevice);
-
-        switch (descriptor->BusType) {
-        case BusTypeUsb: return "USB";
-        case BusTypeSata: return "SATA";
-        case BusTypeNvme: return "NVME";
-        case BusTypeAta: return "ATA";
-        case BusTypeScsi: return "SCSI";
-        case BusTypeSd: return "SD";
-        case BusTypeMmc: return "MMC";
-        case BusTypeVirtual: return "Virtual";
-        case BusTypeFileBackedVirtual: return "File-backed Virtual";
-        default: return "Other / Unknown";
-        }
-    };
-
-    // volume info
-
-	auto getVolumeInfo = [](const std::string& path) -> std::optional<std::string> {
-		char volumeName[MAX_PATH + 1] = { 0 };
-		char fileSystemName[MAX_PATH + 1] = { 0 };
-		DWORD serialNumber = 0;
-		DWORD maxComponentLength = 0;
-		DWORD fileSystemFlags = 0;
-		if (GetVolumeInformationA(
-			path.c_str(),
-			volumeName,
-			sizeof(volumeName),
-			&serialNumber,
-			&maxComponentLength,
-			&fileSystemFlags,
-			fileSystemName,
-			sizeof(fileSystemName))) {
-			return std::string(volumeName);
-		}
-		return std::nullopt; // Return empty optional if failed
-		};
 
 
     std::string currentDrive;
@@ -300,6 +167,127 @@ int main(int argc, char** argv) {
     std::string last_buf;
 
 	while (!glfwWindowShouldClose(window)) { // basically just int main but glfw and stuff
+
+        //init
+
+        // get drive name
+
+        DWORD drives = GetLogicalDrives();
+
+        std::vector<std::string> detectedDrives;
+
+        for (char letter = 'A'; letter <= 'Z'; letter++) {
+            if (drives & (1u << (letter - 'A'))) {
+                detectedDrives.push_back(std::string(1, letter) + ":\\");
+            }
+        }
+
+        // storage info
+
+        auto getStorageInfo = [](const std::string& drive) -> std::optional<double> {
+            ULARGE_INTEGER freeBytes{};
+            BOOL result = GetDiskFreeSpaceExA(drive.c_str(), &freeBytes, nullptr, nullptr);
+
+            if (result != 0) {
+                double freeGB = static_cast<double>(freeBytes.QuadPart)
+                    / (1024.0 * 1024.0 * 1024.0);
+
+                return freeGB;
+            }
+            return std::nullopt;
+            };
+
+        // storage device type
+        auto getStorageDeviceType = [](const std::string& drive) -> std::string {
+            UINT type = GetDriveTypeA(nullptr);
+            switch (type) {
+            case DRIVE_REMOVABLE:
+                return "Removable";
+            case DRIVE_FIXED:
+                return "Fixed";
+            case DRIVE_REMOTE:
+                return "Network";
+            case DRIVE_CDROM:
+                return "CD-ROM";
+            case DRIVE_RAMDISK:
+                return "RAM Disk";
+            default:
+                return "Unknown";
+            }
+            };
+
+        auto getStorageBusType = [](const std::string& drive) -> std::string {
+
+            std::string devicePath = "\\\\.\\" + drive.substr(0, 2);
+
+            HANDLE hDevice = CreateFileA(
+                devicePath.c_str(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                nullptr,
+                OPEN_EXISTING,
+                0,
+                nullptr
+            );
+
+            if (hDevice == INVALID_HANDLE_VALUE) {
+                return "Unavailable";
+            }
+
+            STORAGE_PROPERTY_QUERY query{};
+            query.PropertyId = StorageDeviceProperty;
+            query.QueryType = PropertyStandardQuery;
+
+            STORAGE_DESCRIPTOR_HEADER header{};
+            DWORD bytesReturned = 0;
+
+            if (!DeviceIoControl(
+                hDevice,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                &query,
+                sizeof(query),
+                &header,
+                sizeof(header),
+                &bytesReturned,
+                nullptr
+            )) {
+                CloseHandle(hDevice);
+                return "Unavailable";
+            }
+
+            std::vector<BYTE> buffer(header.Size);
+
+            auto descriptor = reinterpret_cast<STORAGE_DEVICE_DESCRIPTOR*>(buffer.data());
+
+            if (!DeviceIoControl(
+                hDevice,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                &query,
+                sizeof(query),
+                descriptor,
+                header.Size,
+                &bytesReturned,
+                nullptr
+            )) {
+                CloseHandle(hDevice);
+                return "Unavailable";
+            }
+
+            CloseHandle(hDevice);
+
+            switch (descriptor->BusType) {
+            case BusTypeUsb: return "USB";
+            case BusTypeSata: return "SATA";
+            case BusTypeNvme: return "NVME";
+            case BusTypeAta: return "ATA";
+            case BusTypeScsi: return "SCSI";
+            case BusTypeSd: return "SD";
+            case BusTypeMmc: return "MMC";
+            case BusTypeVirtual: return "Virtual";
+            case BusTypeFileBackedVirtual: return "File-backed Virtual";
+            default: return "Other / Unknown";
+            }
+            };
 
         glfwPollEvents();
 

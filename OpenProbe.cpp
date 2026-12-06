@@ -25,6 +25,7 @@
 #include <ntddstor.h>
 #include <intrin.h>
 #include <optional>
+#include <chrono>
 #include <utility>
 
 static std::ofstream g_dbg_out;
@@ -46,6 +47,18 @@ static void log_error(const std::string& message) {
     if (inserted) {
         std::cerr << "[ERROR] " << message << std::endl;
     }
+}
+
+static size_t g_cacheStatusLength = 0;
+
+static void log_cache_refresh(const char* cacheName, unsigned long long refreshCount) {
+    const std::string status = std::string("[TRACE][CACHE] ") + cacheName + " (" + std::to_string(refreshCount) + "x)";
+    std::clog << '\r' << status;
+    if (g_cacheStatusLength > status.size()) {
+        std::clog << std::string(g_cacheStatusLength - status.size(), ' ');
+    }
+    std::clog << '\r' << status << std::flush;
+    g_cacheStatusLength = status.size();
 }
 
 static void flush_repeated_errors() {
@@ -410,38 +423,44 @@ int main(int argc, char** argv) {
 	std::string last_buf;
 	unsigned long long frameNumber = 0;
 
+	struct StorageDriveInfo {
+		std::string name;
+		std::optional<double> freeGB;
+		std::string type;
+		std::string bus;
+	};
+
+	std::vector<StorageDriveInfo> storageDrives;
+	SYSTEMTIME st{}, lt{};
+	auto lastClockRefresh = std::chrono::steady_clock::now();
+	auto lastRamRefresh = lastClockRefresh;
+	auto lastGpuRefresh = lastClockRefresh;
+	auto lastStorageRefresh = lastClockRefresh;
+	bool clockNeedsRefresh = true;
+	bool ramNeedsRefresh = true;
+	bool gpuNeedsRefresh = true;
+	bool storageNeedsRefresh = true;
+	unsigned long long clockRefreshCount = 0;
+	unsigned long long ramRefreshCount = 0;
+	unsigned long long gpuRefreshCount = 0;
+	unsigned long long storageRefreshCount = 0;
+	const GpuDetails* cachedGpu = nullptr;
+	GpuMemoryUsage cachedGpuMemory{};
+	UINT64 cachedSystemVramUsageMB = 0;
+
 	while (!glfwWindowShouldClose(window)) { // basically just int main but glfw and stuff
 		++frameNumber;
+		const auto now = std::chrono::steady_clock::now();
 
-		//init
+		if (clockNeedsRefresh || now - lastClockRefresh >= std::chrono::seconds(1)) {
+			GetSystemTime(&st);
+			GetLocalTime(&lt);
+			lastClockRefresh = now;
+			clockNeedsRefresh = false;
+			log_cache_refresh("Clock", ++clockRefreshCount);
+		}
 
-        auto getSystemTime = []() {
-            SYSTEMTIME st{}, lt{};
-
-            GetSystemTime(&st);
-            GetSystemTime(&lt);
-
-            return std::pair{ st, lt };
-            };
-
-        auto [st, lt] = getSystemTime();
-
-        // get drive name
-
-        DWORD drives = GetLogicalDrives();
-        if (drives == 0) {
-            log_error("GetLogicalDrives() failed. GetLastError=" + std::to_string(GetLastError()));
-        }
-
-        std::vector<std::string> detectedDrives;
-
-        for (char letter = 'A'; letter <= 'Z'; letter++) {
-            if (drives & (1u << (letter - 'A'))) {
-                detectedDrives.push_back(std::string(1, letter) + ":\\");
-            }
-        }
-
-        // storage info
+		// Storage probes are run only when the Storage tab is open.
 
         auto getStorageInfo = [](const std::string& drive) -> std::optional<double> {
             ULARGE_INTEGER freeBytes{};
@@ -596,7 +615,6 @@ int main(int argc, char** argv) {
         }
         if (ImGui::BeginTabBar("Tab Bar")) {
             if (ImGui::BeginTabItem("CPU")) {
-                std::string cpuBrand = getCpuBrand();
                 ImGui::Text("Processor name: %s", cpuBrand.c_str());
                 ImGui::Text("Logical Processors: %d", logProc);
                 ImGui::Text("Architecture: %s", archName.c_str());
@@ -609,8 +627,15 @@ int main(int argc, char** argv) {
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("RAM")) {
-                if (!GlobalMemoryStatusEx(&memInfo)) {
-                    log_error("GlobalMemoryStatusEx() failed. GetLastError=" + std::to_string(GetLastError()));
+                if (ramNeedsRefresh || now - lastRamRefresh >= std::chrono::seconds(1)) {
+                    if (!GlobalMemoryStatusEx(&memInfo)) {
+                        log_error("GlobalMemoryStatusEx() failed. GetLastError=" + std::to_string(GetLastError()));
+                    }
+                    else {
+                        log_cache_refresh("RAM", ++ramRefreshCount);
+                    }
+                    lastRamRefresh = now;
+                    ramNeedsRefresh = false;
                 }
                 double totalGB = memInfo.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
                 double availGB = memInfo.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
@@ -621,21 +646,52 @@ int main(int argc, char** argv) {
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("GPU")) {
-                if (const auto* gpu = GpuManager::Get().GetPrimaryGpu()) {
-                    ImGui::Text("GPU: %s", gpu->name.c_str());
-                    ImGui::Text("Total VRAM: %zu MB", gpu->dedicatedVramMB);
-
-                    auto appMem = GpuManager::Get().GetLiveMemoryUsage(0);
-                    UINT64 sysUsedMB = GpuManager::Get().GetSystemVramUsageMB(0);
-                    ImGui::Text("System VRAM Used: %llu / %zu MB", sysUsedMB, gpu->dedicatedVramMB);
-                    ImGui::Text("App VRAM used: %llu / %llu MB", appMem.currentUsageMB, appMem.budgetMB);
+                if (gpuNeedsRefresh || now - lastGpuRefresh >= std::chrono::seconds(1)) {
+                    auto& gpuManager = GpuManager::Get();
+                    cachedGpu = gpuManager.GetPrimaryGpu();
+                    if (cachedGpu) {
+                        cachedGpuMemory = gpuManager.GetLiveMemoryUsage();
+                        cachedSystemVramUsageMB = gpuManager.GetSystemVramUsageMB();
+                        log_cache_refresh("GPU", ++gpuRefreshCount);
+                    }
+                    else {
+                        log_error("No primary GPU adapter was detected.");
+                    }
+                    lastGpuRefresh = now;
+                    gpuNeedsRefresh = false;
                 }
-                else {
-                    log_error("No primary GPU adapter was detected.");
+                if (cachedGpu) {
+                    ImGui::Text("GPU: %s", cachedGpu->name.c_str());
+                    ImGui::Text("Total VRAM: %zu MB", cachedGpu->dedicatedVramMB);
+                    ImGui::Text("System VRAM Used: %llu / %zu MB", cachedSystemVramUsageMB, cachedGpu->dedicatedVramMB);
+                    ImGui::Text("App VRAM used: %llu / %llu MB", cachedGpuMemory.currentUsageMB, cachedGpuMemory.budgetMB);
                 }
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("Storage")) {
+                if (storageNeedsRefresh || now - lastStorageRefresh >= std::chrono::seconds(5)) {
+                    DWORD drives = GetLogicalDrives();
+                    if (drives == 0) {
+                        log_error("GetLogicalDrives() failed. GetLastError=" + std::to_string(GetLastError()));
+                    }
+                    else {
+                        std::vector<StorageDriveInfo> refreshedDrives;
+                        for (char letter = 'A'; letter <= 'Z'; ++letter) {
+                            if (drives & (1u << (letter - 'A'))) {
+                                StorageDriveInfo drive;
+                                drive.name = std::string(1, letter) + ":\\";
+                                drive.freeGB = getStorageInfo(drive.name);
+                                drive.type = getStorageDeviceType(drive.name);
+                                drive.bus = getStorageBusType(drive.name);
+                                refreshedDrives.push_back(std::move(drive));
+                            }
+                        }
+                        storageDrives = std::move(refreshedDrives);
+                        log_cache_refresh("Storage", ++storageRefreshCount);
+                    }
+                    lastStorageRefresh = now;
+                    storageNeedsRefresh = false;
+                }
                 if (ImGui::BeginTable("Storage", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                     ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingFixedFit)) {
                     ImGui::TableSetupColumn("Drive");
@@ -644,27 +700,24 @@ int main(int argc, char** argv) {
                     ImGui::TableSetupColumn("Bus");
                     ImGui::TableHeadersRow();
 
-                    for (const auto& drive : detectedDrives) {
+                    for (const auto& drive : storageDrives) {
                         ImGui::TableNextRow();
                         ImGui::TableNextColumn();
-                        ImGui::Text("%s", drive.c_str());
+                        ImGui::Text("%s", drive.name.c_str());
 
                         ImGui::TableNextColumn();
-                        auto freeGB = getStorageInfo(drive);
-                        if (freeGB.has_value()) {
-                            ImGui::Text("Free Disk Space: %.2f GiB", freeGB.value());
+                        if (drive.freeGB.has_value()) {
+                            ImGui::Text("Free Disk Space: %.2f GiB", drive.freeGB.value());
                         }
                         else {
                             ImGui::Text("Free Disk Space: Unavailable");
                         }
 
                         ImGui::TableNextColumn();
-                        std::string driveType = getStorageDeviceType(drive);
-                        ImGui::Text("%s", driveType.c_str());
+                        ImGui::Text("%s", drive.type.c_str());
 
                         ImGui::TableNextColumn();
-                        std::string busType = getStorageBusType(drive);
-                        ImGui::Text("%s", busType.c_str());
+                        ImGui::Text("%s", drive.bus.c_str());
                     }
 					ImGui::EndTable();
 				}
@@ -688,6 +741,9 @@ int main(int argc, char** argv) {
         }
 
         glfwSwapBuffers(window);
+    }
+    if (g_cacheStatusLength > 0) {
+        std::clog << std::endl;
     }
     flush_repeated_errors();
     std::clog << "[LOG] Window close requested after " << frameNumber << " rendered frames." << std::endl;

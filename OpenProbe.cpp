@@ -1,5 +1,9 @@
 #ifdef _MSC_VER
+#ifdef _DEBUG
+#pragma comment(linker, "/SUBSYSTEM:CONSOLE /ENTRY:mainCRTStartup")
+#else
 #pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
+#endif
 #endif
 
 #include <Windows.h>
@@ -19,17 +23,92 @@
 #include <fileapi.h>
 #include <winioctl.h>
 #include <ntddstor.h>
+#include <intrin.h>
 #include <optional>
+#include <utility>
 
 static std::ofstream g_dbg_out;
 static std::ofstream g_dbg_err;
 static std::ofstream g_dbg_log;
 static std::ifstream g_dbg_in;
+static std::streambuf* g_original_out_buf = nullptr;
+static std::streambuf* g_original_err_buf = nullptr;
+static std::streambuf* g_original_log_buf = nullptr;
+static std::streambuf* g_original_in_buf = nullptr;
+static std::string g_glfwError;
+static int g_glfwErrorCode = 0;
+static std::string g_startupLogPath;
+static std::map<std::string, std::pair<unsigned long long, unsigned long long>> g_repeatedErrors;
 
-static void attach_debug_console() {
-    if (!AllocConsole()) {
+static void log_error(const std::string& message) {
+    auto [entry, inserted] = g_repeatedErrors.emplace(message, std::make_pair(0ULL, 0ULL));
+    ++entry->second.first;
+    if (inserted) {
+        std::cerr << "[ERROR] " << message << std::endl;
+    }
+}
+
+static void flush_repeated_errors() {
+    for (auto& [message, counts] : g_repeatedErrors) {
+        if (counts.first > counts.second && counts.first > 1) {
+            std::cerr << "[ERROR] " << message << " (x" << counts.first << ")" << std::endl;
+            counts.second = counts.first;
+        }
+    }
+}
+
+static void log_startup(const std::string& message) {
+    std::clog << message << std::endl;
+
+    if (g_startupLogPath.empty()) {
         return;
     }
+
+    std::ofstream log(g_startupLogPath, std::ios::app);
+    if (log) {
+        log << message << std::endl;
+    }
+}
+
+static void glfw_error_callback(int error, const char* description) {
+    g_glfwErrorCode = error;
+    g_glfwError = description ? description : "No error description was provided.";
+    log_startup("GLFW error (" + std::to_string(error) + "): " + g_glfwError);
+}
+
+static void show_glfw_error(const char* operation) {
+    std::string message = std::string("OpenProbe could not ") + operation + ".";
+    if (!g_glfwError.empty()) {
+        message += "\n\nGLFW error (" + std::to_string(g_glfwErrorCode) + "): " + g_glfwError;
+    }
+    else {
+        message += "\n\nGLFW did not provide an error description.";
+    }
+    if (!g_startupLogPath.empty()) {
+        message += "\n\nStartup log: " + g_startupLogPath;
+    }
+
+    std::cerr << "[ERROR] " << message << std::endl;
+    log_startup("Startup failure: " + message);
+    MessageBoxA(nullptr, message.c_str(), "OpenProbe - OpenGL Error", MB_OK | MB_ICONERROR);
+}
+
+static void attach_debug_console() {
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+        DWORD attachError = GetLastError();
+        if (attachError != ERROR_ACCESS_DENIED && !AllocConsole()) {
+            DWORD allocError = GetLastError();
+            std::cerr << "[ERROR] Could not attach to the parent console or create a debug console. AttachConsole error="
+                << attachError << ", AllocConsole error=" << allocError << std::endl;
+            log_startup("Could not attach to or create a debug console.");
+            return;
+        }
+    }
+
+    g_original_out_buf = std::cout.rdbuf();
+    g_original_err_buf = std::cerr.rdbuf();
+    g_original_log_buf = std::clog.rdbuf();
+    g_original_in_buf = std::cin.rdbuf();
 
     g_dbg_out.open("CONOUT$");
     g_dbg_err.open("CONOUT$");
@@ -39,15 +118,51 @@ static void attach_debug_console() {
     if (g_dbg_out.is_open()) {
         std::cout.rdbuf(g_dbg_out.rdbuf());
     }
+    else {
+        std::cerr << "[ERROR] Could not open CONOUT$ for std::cout." << std::endl;
+    }
     if (g_dbg_err.is_open()) {
-        std::cout.rdbuf(g_dbg_err.rdbuf());
+        std::cerr.rdbuf(g_dbg_err.rdbuf());
+    }
+    else {
+        std::cerr << "[ERROR] Could not open CONOUT$ for std::cerr." << std::endl;
     }
     if (g_dbg_log.is_open()) {
         std::clog.rdbuf(g_dbg_log.rdbuf());
     }
+    else {
+        std::cerr << "[ERROR] Could not open CONOUT$ for std::clog." << std::endl;
+    }
     if (g_dbg_in.is_open()) {
         std::cin.rdbuf(g_dbg_in.rdbuf());
     }
+    else {
+        std::cerr << "[ERROR] Could not open CONIN$ for std::cin." << std::endl;
+    }
+}
+
+static void restore_debug_streams() {
+    std::cout.flush();
+    std::cerr.flush();
+    std::clog.flush();
+
+    if (g_original_out_buf) {
+        std::cout.rdbuf(g_original_out_buf);
+    }
+    if (g_original_err_buf) {
+        std::cerr.rdbuf(g_original_err_buf);
+    }
+    if (g_original_log_buf) {
+        std::clog.rdbuf(g_original_log_buf);
+    }
+    if (g_original_in_buf) {
+        std::cin.rdbuf(g_original_in_buf);
+    }
+
+    g_dbg_out.close();
+    g_dbg_err.close();
+    g_dbg_log.close();
+    g_dbg_in.close();
 }
 
 static bool has_debug_flag(int argc, char** argv) {
@@ -92,87 +207,231 @@ const std::wstring g_winVersion = []() -> std::wstring {
 }();
 
 int main(int argc, char** argv) {
-    if (has_debug_flag(argc, argv)) {
+    const bool debugEnabled = has_debug_flag(argc, argv);
+    if (debugEnabled) {
         attach_debug_console();
-        std::cout << "[debug] Console Attached\n";
+        std::clog << "[TRACE] Entering main; argc=" << argc << std::endl;
     }
-    std::cout << "[LOG] int main started" << std::endl;
-    if (!glfwInit()) return -1;
+    else {
+        std::clog.setstate(std::ios::failbit);
+    }
+
+    char tempPath[MAX_PATH] = {};
+    DWORD tempPathLength = GetTempPathA(MAX_PATH, tempPath);
+    std::clog << "[TRACE] GetTempPathA returned " << tempPathLength << ": " << tempPath << std::endl;
+    if (tempPathLength > 0 && tempPathLength < MAX_PATH) {
+        g_startupLogPath = tempPath;
+        if (g_startupLogPath.back() != '\\' && g_startupLogPath.back() != '/') {
+            g_startupLogPath += '\\';
+        }
+        g_startupLogPath += "OpenProbe-startup.log";
+        std::clog << "[TRACE] Startup log path: " << g_startupLogPath << std::endl;
+    }
+    else {
+        std::cerr << "[ERROR] Could not determine a valid temporary directory; file logging is unavailable. GetLastError=" << GetLastError() << std::endl;
+    }
+
+    if (!g_startupLogPath.empty()) {
+        std::ofstream log(g_startupLogPath, std::ios::trunc);
+        if (log) {
+            log << "OpenProbe entered main." << std::endl;
+            std::clog << "[TRACE] Opened startup log for a new run." << std::endl;
+        }
+        else {
+            std::cerr << "[ERROR] Could not create startup log at " << g_startupLogPath << std::endl;
+        }
+    }
+
+    std::clog << "[LOG] Console output is active; main started." << std::endl;
+    std::clog << "[TRACE] Registering GLFW error callback." << std::endl;
+    glfwSetErrorCallback(glfw_error_callback);
+    std::clog << "[TRACE] Calling glfwInit()." << std::endl;
+    if (!glfwInit()) {
+        std::cerr << "[ERROR] glfwInit() failed." << std::endl;
+        show_glfw_error("initialize GLFW");
+        return -1;
+    }
+    log_startup("GLFW initialized.");
 
     // get the system information
-    SYSTEM_INFO sysInfo;
+	SYSTEM_INFO sysInfo{};
+	std::clog << "[TRACE] Calling GetNativeSystemInfo()." << std::endl;
 	GetNativeSystemInfo(&sysInfo);
 	DWORD logProc = sysInfo.dwNumberOfProcessors;
-    DWORD procArchDword = sysInfo.wProcessorArchitecture;
-    std::clog << "[LOG] Logical processors: " << logProc << std::endl;
-    std::string archName = std::map<DWORD, std::string>{
-        { PROCESSOR_ARCHITECTURE_AMD64, "x64" },
-        { PROCESSOR_ARCHITECTURE_ARM64, "ARM64" },
-        { PROCESSOR_ARCHITECTURE_INTEL, "x86" }
-    } [procArchDword] ;
+	DWORD procArchDword = sysInfo.wProcessorArchitecture;
+	std::clog << "[LOG] Logical processors: " << logProc << "; processor architecture code=" << procArchDword << std::endl;
+	std::string archName = (std::map<DWORD, std::string>{
+		{ PROCESSOR_ARCHITECTURE_AMD64, "x64" },
+		{ PROCESSOR_ARCHITECTURE_ARM64, "ARM64" },
+		{ PROCESSOR_ARCHITECTURE_INTEL, "x86" }
+	})[procArchDword];
 
-    // Optional fallback if it wasn't one of the 3 above
-    if (archName.empty()) {
+	// Optional fallback if it wasn't one of the 3 above
+	if (archName.empty()) {
         archName = "Unknown";
-        std::cerr << "[LOG] Architecture invalid" << std::endl;
+        std::cerr << "[WARN] Unrecognized processor architecture code=" << procArchDword << std::endl;
     }
 
-    std::cout << "Architecture: " << archName << std::endl;
+    std::clog << "[LOG] Architecture: " << archName << std::endl;
 
     RTL_OSVERSIONINFOW osInfo = { sizeof(osInfo) };
     typedef NTSTATUS(WINAPI* RtlGetVersionPtr)(PRTL_OSVERSIONINFOW);
     if (HMODULE hMod = GetModuleHandleW(L"ntdll.dll")) {
+        std::clog << "[TRACE] ntdll.dll handle=" << hMod << std::endl;
         if (auto RtlGetVersion = (RtlGetVersionPtr)GetProcAddress(hMod, "RtlGetVersion")) {
-            RtlGetVersion(&osInfo);
+            std::clog << "[TRACE] Calling RtlGetVersion()." << std::endl;
+            NTSTATUS status = RtlGetVersion(&osInfo);
+            std::clog << "[TRACE] RtlGetVersion status=" << status << ", version=" << osInfo.dwMajorVersion << "." << osInfo.dwMinorVersion << ", build=" << osInfo.dwBuildNumber << std::endl;
         }
+        else {
+            std::cerr << "[ERROR] GetProcAddress(RtlGetVersion) failed. GetLastError=" << GetLastError() << std::endl;
+        }
+    }
+    else {
+        std::cerr << "[ERROR] GetModuleHandleW(ntdll.dll) failed. GetLastError=" << GetLastError() << std::endl;
     }
 
     // ram info
     MEMORYSTATUSEX memInfo = { sizeof(memInfo) };
-    GlobalMemoryStatusEx(&memInfo);
+    std::clog << "[TRACE] Calling GlobalMemoryStatusEx() for initial memory snapshot." << std::endl;
+    if (!GlobalMemoryStatusEx(&memInfo)) {
+        std::cerr << "[ERROR] Initial GlobalMemoryStatusEx() failed. GetLastError=" << GetLastError() << std::endl;
+    }
+    else {
+        std::clog << "[LOG] Physical memory total=" << memInfo.ullTotalPhys << " bytes, available=" << memInfo.ullAvailPhys << " bytes, load=" << memInfo.dwMemoryLoad << "%" << std::endl;
+    }
 
+    auto getComputerName = []() {
+        DWORD size = 0;
+        GetComputerNameExA(ComputerNameNetBIOS, nullptr, &size);
+
+        std::vector<char> buffer(size);
+
+        if (!GetComputerNameExA(ComputerNameNetBIOS, buffer.data(), &size)) {
+            log_error("GetComputerNameExA() failed. GetLastError=" + std::to_string(GetLastError()));
+        }
+        else {
+            std::clog << "[LOG] Computer Name: " << buffer.data() << std::endl;
+        }
+    };
+
+    auto getCpuBrand = []() {
+        int info[4] = {0};
+        __cpuid(info, 0x80000000);
+        if (static_cast<unsigned int>(info[0]) < 0x80000004) {
+            return std::string{};
+        }
+
+        char brand[49] = {0};
+        for (int i = 0; i < 3; ++i) {
+            __cpuid(info, 0x80000002 + i);
+            std::memcpy(brand + i * 16, info, sizeof(info));
+        }
+        return std::string(brand);
+    };
+
+    std::string cpuBrand = std::string(getCpuBrand());
+    std::clog << "[LOG] CPU: " << cpuBrand << std::endl;
 
     std::string currentDrive;
     std::string currentDrive1;
-    std::string currentDrive2;
+	std::string currentDrive2;
 
-    // OpenGL 4.6 Core
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+	// Request OpenGL 3.3 Core, which is supported by a wider range of drivers.
+	std::clog << "[TRACE] Configuring GLFW for OpenGL 3.3 core profile." << std::endl;
+	glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+	glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
+	g_glfwError.clear();
+	g_glfwErrorCode = 0;
+	std::clog << "[TRACE] Creating 1280x720 OpenGL window." << std::endl;
 	GLFWwindow* window = glfwCreateWindow(1280, 720, "OpenProbe DEVELOPMENT BUILD", nullptr, nullptr); // Create a windowed mode window and its OpenGL context
-    if (!window) { // if the window wasnt made we destroy glfw and return -1
-        glfwTerminate();
-        return -1;
-    }
+	if (!window) {
+		std::cerr << "[ERROR] Failed to create the OpenGL window and context." << std::endl;
+		show_glfw_error("create the OpenGL window and context");
+		glfwTerminate();
+		return -1;
+	}
+	log_startup("OpenGL window and context created.");
+	std::clog << "[TRACE] Making OpenGL context current and enabling vsync." << std::endl;
 	glfwMakeContextCurrent(window);
-    glfwSwapInterval(1); // Enable vsync
+	glfwSwapInterval(1); // Enable vsync
 
-	if (!gladLoadGL((GLADloadfunc)glfwGetProcAddress)) { // if glad fails to load the GLAD library we lowkey just die and return -1
-        std::cerr << "Failed to initialize GLAD\n";
-        return -1;
-    }
+	std::clog << "[TRACE] Loading OpenGL function pointers." << std::endl;
+	if (!gladLoadGL((GLADloadfunc)glfwGetProcAddress)) {
+		const std::string message = "OpenProbe created the window, but failed to load OpenGL functions.\n\nStartup log: " + g_startupLogPath;
+		std::cerr << "[ERROR] Failed to load OpenGL functions." << std::endl;
+		log_startup("Startup failure: " + message);
+		MessageBoxA(nullptr, message.c_str(), "OpenProbe - OpenGL Error", MB_OK | MB_ICONERROR);
+		glfwDestroyWindow(window);
+		glfwTerminate();
+		return -1;
+	}
+	log_startup("OpenGL functions loaded.");
+	std::clog << "[LOG] OpenGL version=" << reinterpret_cast<const char*>(glGetString(GL_VERSION))
+		<< ", renderer=" << reinterpret_cast<const char*>(glGetString(GL_RENDERER))
+		<< ", vendor=" << reinterpret_cast<const char*>(glGetString(GL_VENDOR)) << std::endl;
 
-    // Setup Dear ImGui context and stuff
-    IMGUI_CHECKVERSION();
+	// Setup Dear ImGui context and stuff
+	std::clog << "[TRACE] Checking ImGui version and creating context." << std::endl;
+	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();
-    ImGui::StyleColorsDark(); 
+	ImGui::StyleColorsDark();
+	std::clog << "[LOG] ImGui context created and dark style applied." << std::endl;
 
-    // Setup Platform/Renderer backends
-    ImGui_ImplGlfw_InitForOpenGL(window, true);
-    ImGui_ImplOpenGL3_Init("#version 460");
+	// Setup Platform/Renderer backends
+	std::clog << "[TRACE] Initializing ImGui GLFW backend." << std::endl;
+	if (!ImGui_ImplGlfw_InitForOpenGL(window, true)) {
+		const std::string message = "OpenProbe created the window, but failed to initialize the GLFW interface.\n\nStartup log: " + g_startupLogPath;
+		std::cerr << "[ERROR] Failed to initialize the GLFW ImGui backend." << std::endl;
+		log_startup("Startup failure: " + message);
+		MessageBoxA(nullptr, message.c_str(), "OpenProbe - Startup Error", MB_OK | MB_ICONERROR);
+		ImGui::DestroyContext();
+		glfwDestroyWindow(window);
+		glfwTerminate();
+		return -1;
+	}
+	std::clog << "[TRACE] Initializing ImGui OpenGL backend with GLSL #version 330." << std::endl;
+	if (!ImGui_ImplOpenGL3_Init("#version 330")) {
+		const std::string message = "OpenProbe created the window, but failed to initialize the OpenGL renderer.\n\nStartup log: " + g_startupLogPath;
+		std::cerr << "[ERROR] Failed to initialize the OpenGL ImGui backend." << std::endl;
+		log_startup("Startup failure: " + message);
+		MessageBoxA(nullptr, message.c_str(), "OpenProbe - Startup Error", MB_OK | MB_ICONERROR);
+		ImGui_ImplGlfw_Shutdown();
+		ImGui::DestroyContext();
+		glfwDestroyWindow(window);
+		glfwTerminate();
+		return -1;
+	}
+	std::clog << "[LOG] ImGui GLFW and OpenGL backends initialized." << std::endl;
 
-    char buf[256] = "";
-    std::string last_buf;
+	char buf[256] = "";
+	std::string last_buf;
+	unsigned long long frameNumber = 0;
 
 	while (!glfwWindowShouldClose(window)) { // basically just int main but glfw and stuff
+		++frameNumber;
 
-        //init
+		//init
+
+        auto getSystemTime = []() {
+            SYSTEMTIME st{}, lt{};
+
+            GetSystemTime(&st);
+            GetSystemTime(&lt);
+
+            return std::pair{ st, lt };
+            };
+
+        auto [st, lt] = getSystemTime();
 
         // get drive name
 
         DWORD drives = GetLogicalDrives();
+        if (drives == 0) {
+            log_error("GetLogicalDrives() failed. GetLastError=" + std::to_string(GetLastError()));
+        }
 
         std::vector<std::string> detectedDrives;
 
@@ -191,15 +450,18 @@ int main(int argc, char** argv) {
             if (result != 0) {
                 double freeGB = static_cast<double>(freeBytes.QuadPart)
                     / (1024.0 * 1024.0 * 1024.0);
-
                 return freeGB;
             }
+            log_error("GetDiskFreeSpaceExA(" + drive + ") failed. GetLastError=" + std::to_string(GetLastError()));
             return std::nullopt;
             };
 
         // storage device type
         auto getStorageDeviceType = [](const std::string& drive) -> std::string {
-            UINT type = GetDriveTypeA(nullptr);
+            UINT type = GetDriveTypeA(drive.c_str());
+            if (type == DRIVE_UNKNOWN || type == DRIVE_NO_ROOT_DIR) {
+                log_error("Could not resolve drive type for " + drive + ". Return code=" + std::to_string(type));
+            }
             switch (type) {
             case DRIVE_REMOVABLE:
                 return "Removable";
@@ -219,7 +481,6 @@ int main(int argc, char** argv) {
         auto getStorageBusType = [](const std::string& drive) -> std::string {
 
             std::string devicePath = "\\\\.\\" + drive.substr(0, 2);
-
             HANDLE hDevice = CreateFileA(
                 devicePath.c_str(),
                 0,
@@ -231,6 +492,7 @@ int main(int argc, char** argv) {
             );
 
             if (hDevice == INVALID_HANDLE_VALUE) {
+                log_error("CreateFileA(" + devicePath + ") failed. GetLastError=" + std::to_string(GetLastError()));
                 return "Unavailable";
             }
 
@@ -251,10 +513,13 @@ int main(int argc, char** argv) {
                 &bytesReturned,
                 nullptr
             )) {
-                CloseHandle(hDevice);
+                DWORD error = GetLastError();
+                log_error("DeviceIoControl(header) failed for " + drive + ". GetLastError=" + std::to_string(error));
+                if (!CloseHandle(hDevice)) {
+                    log_error("CloseHandle failed. GetLastError=" + std::to_string(GetLastError()));
+                }
                 return "Unavailable";
             }
-
             std::vector<BYTE> buffer(header.Size);
 
             auto descriptor = reinterpret_cast<STORAGE_DEVICE_DESCRIPTOR*>(buffer.data());
@@ -269,11 +534,16 @@ int main(int argc, char** argv) {
                 &bytesReturned,
                 nullptr
             )) {
-                CloseHandle(hDevice);
+                DWORD error = GetLastError();
+                log_error("DeviceIoControl(descriptor) failed for " + drive + ". GetLastError=" + std::to_string(error));
+                if (!CloseHandle(hDevice)) {
+                    log_error("CloseHandle failed. GetLastError=" + std::to_string(GetLastError()));
+                }
                 return "Unavailable";
             }
-
-            CloseHandle(hDevice);
+            if (!CloseHandle(hDevice)) {
+                log_error("CloseHandle failed. GetLastError=" + std::to_string(GetLastError()));
+            }
 
             switch (descriptor->BusType) {
             case BusTypeUsb: return "USB";
@@ -297,9 +567,19 @@ int main(int argc, char** argv) {
         ImGui::NewFrame();
 
         // Demo window
-        ImGui::Begin("Hello, OpenGL 4.6!");
+        ImGui::Begin("OpenProbe DEVELOPMENT BUILD");
         ImGui::Text("Application average %.3f ms/frame (%.1f FPS)",
             1000.0f / ImGui::GetIO().Framerate, ImGui::GetIO().Framerate);
+        ImGui::Text("System time: %02d:%02d:%02d",
+            st.wHour,
+            st.wMinute,
+            st.wSecond
+        );
+        ImGui::Text("Local time: %02d:%02d:%02d",
+            lt.wHour,
+            lt.wMinute,
+            lt.wSecond
+        );
         ImGui::End();
 
         // system info
@@ -307,6 +587,7 @@ int main(int argc, char** argv) {
         if (ImGui::BeginMainMenuBar()) {
             if (ImGui::BeginMenu("File")) {
                 if (ImGui::MenuItem("Exit")) {
+                    std::clog << "[EVENT] Exit menu item selected; requesting window close." << std::endl;
                     glfwSetWindowShouldClose(window, GLFW_TRUE);
                 }
                 ImGui::EndMenu();
@@ -315,6 +596,8 @@ int main(int argc, char** argv) {
         }
         if (ImGui::BeginTabBar("Tab Bar")) {
             if (ImGui::BeginTabItem("CPU")) {
+                std::string cpuBrand = getCpuBrand();
+                ImGui::Text("Processor name: %s", cpuBrand.c_str());
                 ImGui::Text("Logical Processors: %d", logProc);
                 ImGui::Text("Architecture: %s", archName.c_str());
                 ImGui::EndTabItem();
@@ -326,7 +609,9 @@ int main(int argc, char** argv) {
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("RAM")) {
-                GlobalMemoryStatusEx(&memInfo); // keeps it live
+                if (!GlobalMemoryStatusEx(&memInfo)) {
+                    log_error("GlobalMemoryStatusEx() failed. GetLastError=" + std::to_string(GetLastError()));
+                }
                 double totalGB = memInfo.ullTotalPhys / (1024.0 * 1024.0 * 1024.0);
                 double availGB = memInfo.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
 
@@ -344,6 +629,9 @@ int main(int argc, char** argv) {
                     UINT64 sysUsedMB = GpuManager::Get().GetSystemVramUsageMB(0);
                     ImGui::Text("System VRAM Used: %llu / %zu MB", sysUsedMB, gpu->dedicatedVramMB);
                     ImGui::Text("App VRAM used: %llu / %llu MB", appMem.currentUsageMB, appMem.budgetMB);
+                }
+                else {
+                    log_error("No primary GPU adapter was detected.");
                 }
                 ImGui::EndTabItem();
             }
@@ -375,34 +663,49 @@ int main(int argc, char** argv) {
                         ImGui::Text("%s", driveType.c_str());
 
                         ImGui::TableNextColumn();
-                        ImGui::Text("%s", getStorageBusType(drive).c_str());
+                        std::string busType = getStorageBusType(drive);
+                        ImGui::Text("%s", busType.c_str());
                     }
-                    ImGui::EndTable();
-                }
-                ImGui::EndTabItem();
-            }
+					ImGui::EndTable();
+				}
+				ImGui::EndTabItem();
+			}
 			ImGui::EndTabBar();
         }
         ImGui::End();
 
         // Render
         ImGui::Render();
-        int display_w, display_h;
+        int display_w = 0, display_h = 0;
         glfwGetFramebufferSize(window, &display_w, &display_h);
         glViewport(0, 0, display_w, display_h);
         glClearColor(0.15f, 0.15f, 0.18f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        GLenum glError = GL_NO_ERROR;
+        while ((glError = glGetError()) != GL_NO_ERROR) {
+            log_error("OpenGL glGetError()=0x" + std::to_string(glError));
+        }
 
         glfwSwapBuffers(window);
     }
+    flush_repeated_errors();
+    std::clog << "[LOG] Window close requested after " << frameNumber << " rendered frames." << std::endl;
 
     // Cleanup
+    std::clog << "[TRACE] Shutting down ImGui OpenGL backend." << std::endl;
     ImGui_ImplOpenGL3_Shutdown();
+    std::clog << "[TRACE] Shutting down ImGui GLFW backend." << std::endl;
     ImGui_ImplGlfw_Shutdown();
+    std::clog << "[TRACE] Destroying ImGui context." << std::endl;
     ImGui::DestroyContext();
 
+    log_startup("OpenProbe shutdown complete.");
+    std::clog << "[TRACE] Destroying GLFW window." << std::endl;
     glfwDestroyWindow(window);
+    std::clog << "[TRACE] Terminating GLFW." << std::endl;
     glfwTerminate();
+    std::clog << "[TRACE] GLFW terminated; restoring debug console streams." << std::endl;
+    restore_debug_streams();
     return 0;
 }
